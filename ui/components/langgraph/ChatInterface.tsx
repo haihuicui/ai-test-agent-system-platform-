@@ -571,9 +571,15 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
       string,
       { message: Message; toolCalls: ToolCall[] }
     >();
-    // toolCallId -> 拥有该 tool call 的消息 key，用于 O(1) 配对 tool 结果，
-    // 避免对每条 tool 消息都线性扫描整个 messageMap（原先是 O(N²)）。
-    const toolCallOwner = new Map<string, string>();
+    // 先按 tool_call_id 索引全部工具结果，避免历史乱序（结果先于 AI 调用出现）时丢失结果。
+    const toolResults = new Map<string, string>();
+    for (const message of messages) {
+      if (message.type !== "tool") continue;
+      const toolCallId = (message as any).tool_call_id;
+      if (toolCallId) {
+        toolResults.set(toolCallId, extractStringFromMessageContent(message));
+      }
+    }
 
     messages.forEach((message: Message) => {
       if (message.type === "ai") {
@@ -626,11 +632,19 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
               toolCall.args ||
               toolCall.input ||
               {};
+            const id = toolCall.id || `tool-${message.id}-${toolCallIndex}`;
+            const result = toolResults.get(id);
             return {
-              id: toolCall.id || `tool-${message.id}-${toolCallIndex}`,
+              id,
               name,
               args,
-              status: interrupt ? "interrupted" : ("pending" as const),
+              status:
+                result !== undefined
+                  ? "completed"
+                  : interrupt
+                    ? "interrupted"
+                    : "pending",
+              ...(result !== undefined ? { result } : {}),
             } as ToolCall;
           }
         );
@@ -639,34 +653,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
           message,
           toolCalls: toolCallsWithStatus,
         });
-        for (const tc of toolCallsWithStatus) {
-          toolCallOwner.set(tc.id, message.id!);
-        }
-      } else if (message.type === "tool") {
-        const toolCallId = (message as any).tool_call_id;
-        if (!toolCallId) {
-          return;
-        }
-
-        const ownerKey = toolCallOwner.get(toolCallId);
-        if (!ownerKey) {
-          return;
-        }
-        const data = messageMap.get(ownerKey);
-        if (!data) {
-          return;
-        }
-        const toolCallIndex = data.toolCalls.findIndex(
-          (tc: ToolCall) => tc.id === toolCallId
-        );
-        if (toolCallIndex === -1) {
-          return;
-        }
-        data.toolCalls[toolCallIndex] = {
-          ...data.toolCalls[toolCallIndex],
-          status: "completed" as const,
-          result: extractStringFromMessageContent(message),
-        };
       } else if (message.type === "human") {
         messageMap.set(message.id!, {
           message,
