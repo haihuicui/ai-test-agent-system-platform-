@@ -4388,7 +4388,14 @@ async def listen_for_cancellation(
                 done.set(UserInterrupt())
 
         async for event in pubsub.listen():
-            payload = event["data"].decode()
+            data = event["data"]
+            if isinstance(data, bytes):
+                payload = data.decode()
+            elif isinstance(data, str):
+                payload = data
+            else:
+                # Redis 重连会投递 data 为订阅数量的确认事件；忽略并继续监听控制消息。
+                continue
             if payload == "rollback":
                 await logger.ainfo("Received rollback signal", run_id=str(run_id))
                 done.set(UserRollback())
